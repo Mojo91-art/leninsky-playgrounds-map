@@ -12,11 +12,12 @@ function initNtoTabs(map, setDipVisible) {
   nav.after(dipPanel);
   dipPanel.append(document.querySelector('.kpis'),document.querySelector('.bar'));
   const ntoPanel=document.createElement('section'); ntoPanel.id='ntoPanel'; ntoPanel.hidden=true;
-  const removedCount=ntoRegistry.filter(x=>x.status==='removed').length;
+  const counts={removed:ntoRegistry.filter(x=>x.status==='removed').length,remaining:ntoRegistry.filter(x=>x.status==='remaining').length};
+  const removedCount=counts.removed;
   ntoPanel.innerHTML=`
     <div class="nto-subtabs" aria-label="Статус НТО">
       <button type="button" id="ntoRemoved" aria-pressed="true"><span class="nto-dot"></span>Демонтированные <strong>${removedCount}</strong></button>
-      <button type="button" id="ntoRemaining" aria-pressed="false"><span class="nto-dot pending"></span>Оставшиеся <strong>—</strong></button>
+      <button type="button" id="ntoRemaining" aria-pressed="false"><span class="nto-dot pending"></span>Существующие <strong>${counts.remaining||"—"}</strong></button>
     </div>
     <div class="bar nto-bar">
       <div class="suggest-wrap"><input id="ntoSearch" autocomplete="off" placeholder="Адрес или ID НТО" aria-label="Поиск НТО"><div id="ntoSuggestions" class="suggestions" hidden></div></div>
@@ -37,8 +38,8 @@ function initNtoTabs(map, setDipVisible) {
     .nto-subtabs button{display:inline-flex;align-items:center;gap:8px;font-weight:bold}
     .nto-subtabs button[aria-pressed=true]{border:2px solid #142d49;padding:7px 11px;background:#fff}
     .nto-subtabs strong{font-size:16px}
-    .nto-dot{width:11px;height:11px;background:#239968;display:inline-block;border-radius:50%}
-    .nto-dot.pending{background:#ce4950}
+    .nto-dot{width:11px;height:11px;background:#ce4950;display:inline-block;border-radius:50%}
+    .nto-dot.pending{background:#239968}
     .nto-note,.nto-detail{padding:9px 16px;background:#fff;color:#40566c;border-bottom:1px solid #dbe3ee;font-size:13px}
     .nto-detail{background:#eef5ff}
     .nto-bar{border:0}
@@ -46,26 +47,28 @@ function initNtoTabs(map, setDipVisible) {
     @media(max-width:600px){.map-tabs,.nto-subtabs{padding:7px 10px;gap:6px}.map-tabs button{flex:1}.nto-subtabs button{flex:1;justify-content:center;font-size:12px;padding:8px 5px}.nto-subtabs button[aria-pressed=true]{padding:7px 4px}.nto-subtabs strong{font-size:14px}.nto-bar .suggest-wrap{min-width:180px}.nto-note,.nto-detail{padding:7px 10px}body.nto-mode #map{height:calc(100dvh - 320px)}}
   `;document.head.append(style);
   const title=document.querySelector('header h1'),subtitle=document.querySelector('header small'),dipTitle=title.textContent,dipSubtitle=subtitle.textContent;
-  const ntoLayer=new ymaps.GeoObjectCollection();
+  const layers={removed:new ymaps.GeoObjectCollection(),remaining:new ymaps.GeoObjectCollection()};
+  const mappedCounts={removed:0,remaining:0};
   const markerById=new Map();
   let activeMode='dip',sub='removed';
   const grouped=new Map();
   for(const item of ntoRegistry){
     if(!item.location)continue;
-    const key=item.location.join(',');
+    const key=item.status+':'+item.location.join(',');
+    mappedCounts[item.status]++;
     if(!grouped.has(key))grouped.set(key,[]);
     grouped.get(key).push(item);
   }
   const field=(label,value)=>value?'<div style="margin-top:5px"><b>'+label+':</b> '+esc(value)+'</div>':'';
-  const card=item=>'<div style="padding:8px 0;border-bottom:1px solid #dbe3ee;overflow-wrap:anywhere"><b>'+esc(item.address)+'</b>'+field('ID',item.id)+field('Тип объекта',item.type)+field('Площадь',item.area?item.area+' м²':'')+field('Статус',item.status==='removed'?'Демонтирован':'Оставшийся')+field('Дата выполнения демонтажа',item.date)+'</div>';
+  const card=item=>'<div style="padding:8px 0;border-bottom:1px solid #dbe3ee;overflow-wrap:anywhere"><b>'+esc(item.address)+'</b>'+field('ID',item.id)+field('Тип объекта',item.type)+field('Площадь',item.area?item.area+' м²':'')+field('Статус',item.status==='removed'?'Демонтирован':'Фактически размещён')+(item.status==='removed'?field('Дата выполнения демонтажа',item.date):'')+'</div>';
   for(const items of grouped.values()){
     const item=items[0], multi=items.length>1;
     const marker=new ymaps.Placemark(item.location,{
       hintContent:esc(multi?'НТО: '+items.length+' объекта':item.address),
-      balloonContent:'<div style="max-width:330px;max-height:360px;overflow:auto"><b>НТО · '+(multi?items.length+' объектов':'Демонтаж')+'</b>'+items.map(card).join('')+'</div>',
+      balloonContent:'<div style="max-width:330px;max-height:360px;overflow:auto"><b>НТО · '+(multi?items.length+' объектов':item.status==='removed'?'Демонтирован':'Существует')+'</b>'+items.map(card).join('')+'</div>',
       iconContent:multi?String(items.length):''
-    },{preset:multi?'islands#greenIcon':'islands#greenCircleDotIcon'});
-    ntoLayer.add(marker);
+    },{preset:'islands#'+(item.status==='removed'?'red':'green')+(multi?'Icon':'CircleDotIcon')});
+    layers[item.status].add(marker);
     for(const x of items)markerById.set(x.id,marker);
   }
   const closeSuggestions=()=>{$('ntoSuggestions').hidden=true};
@@ -79,15 +82,17 @@ function initNtoTabs(map, setDipVisible) {
     const remaining=sub==='remaining';
     $('ntoRemoved').setAttribute('aria-pressed',String(!remaining));
     $('ntoRemaining').setAttribute('aria-pressed',String(remaining));
-    $('ntoSearch').disabled=remaining;$('ntoFind').disabled=remaining;
+    const unavailable=remaining&&!counts.remaining;
+    $('ntoSearch').disabled=unavailable;$('ntoFind').disabled=unavailable;
     $('ntoSearch').value='';closeSuggestions();$('ntoNoLocation').hidden=true;
     map.balloon.close();
     if(activeMode==='nto'){
-      map.geoObjects.remove(ntoLayer);
-      if(!remaining)map.geoObjects.add(ntoLayer);
+      map.geoObjects.remove(layers.removed);
+      map.geoObjects.remove(layers.remaining);
+      if(!unavailable)map.geoObjects.add(layers[sub]);
     }
-    $('ntoStatus').textContent=remaining?'Нет реестра оставшихся НТО':'Всего: '+removedCount+' · На карте: '+markerById.size;
-    $('ntoNote').textContent=remaining?'Данные по оставшимся НТО ещё не загружены.':'Реестр на 10.12.2026 · Без координат: '+(removedCount-markerById.size)+'. Объекты с одинаковыми координатами отображаются одной меткой с числом объектов.';
+    $('ntoStatus').textContent=unavailable?'Нет реестра существующих НТО':'Всего: '+counts[sub]+' · На карте: '+mappedCounts[sub];
+    $('ntoNote').textContent=unavailable?'Данные по существующим НТО ещё не загружены.':'Реестр на 10.12.2026 · Без координат: '+(counts[sub]-mappedCounts[sub])+'. Объекты с одинаковыми координатами отображаются одной меткой с числом объектов.';
     syncUrl();
   };
   function setMode(mode){
@@ -95,7 +100,7 @@ function initNtoTabs(map, setDipVisible) {
     $('suggestions').hidden=true;closeSuggestions();
     if(mode!==activeMode){
       if(mode==='nto')setDipVisible(false);
-      else{map.geoObjects.remove(ntoLayer);setDipVisible(true)}
+      else{map.geoObjects.remove(layers.removed);map.geoObjects.remove(layers.remaining);setDipVisible(true)}
       activeMode=mode;
     }
     const isNto=mode==='nto';
@@ -103,7 +108,7 @@ function initNtoTabs(map, setDipVisible) {
     document.body.classList.toggle('nto-mode',isNto);
     $('tabDip').setAttribute('aria-pressed',String(!isNto));$('tabNto').setAttribute('aria-pressed',String(isNto));
     title.textContent=isNto?'Нестационарные торговые объекты · Ленинский городской округ':dipTitle;
-    subtitle.textContent=isNto?'НТО · реестр демонтажа':dipSubtitle;
+    subtitle.textContent=isNto?'НТО · реестр торговых объектов':dipSubtitle;
     $('ntoBase').value=$('base').value;
     if(isNto)displaySub();else syncUrl();
     requestAnimationFrame(()=>map.container.fitToViewport());
